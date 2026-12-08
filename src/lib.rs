@@ -1,245 +1,240 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-distribution-patch-management: distribution patch management component model.
+//! SigmaOS-distribution-patch-management — quilt-style patch series.
 //!
-//! Real implementation: managements, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Scans a source tree for .pc/ (quilt) or debian/patches (DEP-3)
+//! directories: parses series files, patch headers, tracks applied
+//! state via .pc/<patch> files, and plans apply/unapply order.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Management {
-    pub id: String,
+#[derive(Debug, Clone)]
+pub struct Patch {
     pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub path: PathBuf,
+    pub applied: bool,
+    pub subject: Option<String>,
+    pub author: Option<String>,
+    pub files_touched: Vec<String>,
+    pub format: PatchFormat,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchFormat {
+    Quilt, // .pc/
+    Dep3,  // debian/patches/
 }
 
-#[derive(Debug)]
-pub enum DistributionPatchManagementError {
-    EmptyManagementName,
-    DuplicateManagement(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+/// Find patch directories in a source tree.
+pub fn find_patch_dirs(root: &Path) -> Vec<(PathBuf, PatchFormat)> {
+    let mut out = Vec::new();
+    let pc = root.join(".pc");
+    if pc.is_dir() {
+        out.push((pc, PatchFormat::Quilt));
+    }
+    let deb = root.join("debian/patches");
+    if deb.is_dir() {
+        out.push((deb, PatchFormat::Dep3));
+    }
+    out
 }
 
-impl fmt::Display for DistributionPatchManagementError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyManagementName => write!(f, "management name must not be empty"),
-            Self::DuplicateManagement(id) => write!(f, "duplicate management {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
+/// Parse series file (one patch name per line, #-comments allowed).
+pub fn parse_series(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
 }
 
-impl std::error::Error for DistributionPatchManagementError {}
-
-pub struct DistributionPatchManagement {
-    pub name: String,
-    managements: BTreeMap<String, Management>,
-    events: BTreeMap<String, Event>,
-}
-
-impl DistributionPatchManagement {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            managements: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_management(
-        &mut self,
-        item: Management,
-    ) -> Result<(), DistributionPatchManagementError> {
-        if item.name.trim().is_empty() {
-            return Err(DistributionPatchManagementError::EmptyManagementName);
-        }
-        let id = item.id.clone();
-        if self.managements.contains_key(&id) {
-            return Err(DistributionPatchManagementError::DuplicateManagement(
-                id.clone(),
-            ));
-        }
-        self.managements.insert(id, item);
-        Ok(())
-    }
-
-    pub fn management_count(&self) -> usize {
-        self.managements.len()
-    }
-
-    pub fn get_management(&self, id: &str) -> Option<&Management> {
-        self.managements.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), DistributionPatchManagementError> {
-        if event.subject.trim().is_empty() {
-            return Err(DistributionPatchManagementError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn managements(&self) -> impl Iterator<Item = &Management> {
-        self.managements.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.managements.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, DistributionPatchManagementError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(DistributionPatchManagementError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || DistributionPatchManagementError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_management(Management {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Extract patch metadata from a unified diff header.
+pub fn parse_patch_header(text: &str) -> (Option<String>, Option<String>, Vec<String>) {
+    let mut subject = None;
+    let mut author = None;
+    let mut files = Vec::new();
+    for line in text.lines().take(60) {
+        if let Some(s) = line.strip_prefix("Subject: ") {
+            subject = Some(s.trim().to_string());
+        } else if let Some(a) = line.strip_prefix("From: ") {
+            // "From: Name <email>" → author
+            author = Some(a.split('<').next().unwrap_or(a).trim().to_string());
+        } else if let Some(f) = line.strip_prefix("--- a/") {
+            files.push(f.trim_end_matches("\t").trim().to_string());
+        } else if line.starts_with("diff --git") {
+            // diff --git a/path b/path
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 {
+                files.push(parts[2].trim_start_matches("b/").to_string());
             }
         }
-        Ok(store)
+        if line.starts_with("diff --git") || line.starts_with("--- ") {
+            // continue scanning
+        }
+        if subject.is_some() && files.len() > 20 {
+            break;
+        }
     }
+    files.sort();
+    files.dedup();
+    (subject, author, files)
+}
+
+/// Scan a patch dir → ordered patch list.
+pub fn scan(root: &Path) -> Vec<Patch> {
+    let mut out = Vec::new();
+    for (dir, fmt) in find_patch_dirs(root) {
+        // series file defines order
+        let series_path = match fmt {
+            PatchFormat::Quilt => dir.join("series"),
+            PatchFormat::Dep3 => dir.join("series"),
+        };
+        let series = std::fs::read_to_string(&series_path)
+            .map(|t| parse_series(&t))
+            .unwrap_or_default();
+        // candidate patch files: .patch extension or series-listed names
+        let mut files: Vec<String> = series.clone();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if (n.ends_with(".patch") || !n.contains('.'))
+                    && n != "series"
+                    && n != "README"
+                    && !files.contains(&n)
+                {
+                    files.push(n);
+                }
+            }
+        }
+        files.sort();
+        // dedupe marker files (001-foo) vs patch files (001-foo.patch)
+        let patched_stems: std::collections::BTreeSet<String> = files
+            .iter()
+            .filter(|n| n.ends_with(".patch"))
+            .map(|n| n.strip_suffix(".patch").unwrap().to_string())
+            .collect();
+        files.retain(|n| n.ends_with(".patch") || !patched_stems.contains(n.as_str()));
+        // quilt: .pc/<patch> file presence = applied
+        for name in files {
+            let patch_path = dir.join(&name);
+            if patch_path
+                .extension()
+                .map(|e| e != "patch")
+                .unwrap_or(false)
+                && !patch_path.exists()
+            {
+                continue;
+            }
+            // quilt: applied state = .pc/<stem> file (series name minus .patch);
+            // dep3: patches under debian/patches are always applied.
+            let stem = name.strip_suffix(".patch").unwrap_or(&name);
+            let applied_marker = dir.join(stem);
+            let is_dep3 = fmt == PatchFormat::Dep3;
+            let text = std::fs::read_to_string(&patch_path).unwrap_or_default();
+            let (subject, author, files_touched) = parse_patch_header(&text);
+            let applied = if is_dep3 {
+                patch_path.exists()
+            } else {
+                applied_marker.exists()
+            };
+            out.push(Patch {
+                name: name.clone(),
+                path: patch_path,
+                applied,
+                subject,
+                author,
+                files_touched,
+                format: fmt,
+            });
+        }
+    }
+    out
+}
+
+/// Next patch to apply (first unapplied in series order).
+pub fn next_to_apply(patches: &[Patch]) -> Option<&Patch> {
+    patches.iter().find(|p| !p.applied)
+}
+
+/// Patches applied out of order (applied patch whose predecessor isn't).
+pub fn order_violations(patches: &[Patch]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen_unapplied = false;
+    for p in patches {
+        if p.applied {
+            if seen_unapplied {
+                out.push(format!("{}: applied after unapplied patch", p.name));
+            }
+        } else {
+            seen_unapplied = true;
+        }
+    }
+    out
+}
+
+/// Total stats.
+pub fn stats(patches: &[Patch]) -> (usize, usize) {
+    (patches.iter().filter(|p| p.applied).count(), patches.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn sample_management(id: &str, name: &str) -> Management {
-        Management {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    fn mk_tree() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("sigmaos-pm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let pc = d.join(".pc");
+        fs::create_dir_all(&pc).unwrap();
+        fs::write(
+            pc.join("series"),
+            "001-foo.patch\n002-bar.patch\n003-baz.patch\n",
+        )
+        .unwrap();
+        fs::write(pc.join("001-foo.patch"), "Subject: Add foo\nFrom: Alice <a@x>\n\ndiff --git a/src/foo.c b/src/foo.c\n--- a/src/foo.c\n+++ b/src/foo.c\n@@ -1 +1 @@\n+x\n").unwrap();
+        fs::write(
+            pc.join("002-bar.patch"),
+            "Subject: Add bar\n\n--- a/lib/bar.h\n+++ b/lib/bar.h\n@@ -0,0 +1 @@\n+y\n",
+        )
+        .unwrap();
+        fs::write(
+            pc.join("003-baz.patch"),
+            "Subject: Add baz\n\n--- a/baz.txt\n+++ b/baz.txt\n@@ -0,0 +1 @@\n+z\n",
+        )
+        .unwrap();
+        // applied marker: .pc/001-foo (no .patch ext) — actually quilt uses .pc/<name> files w/o ext? In real quilt, .pc/patchname exists
+        fs::write(pc.join("001-foo"), "").unwrap();
+        d
     }
 
     #[test]
-    fn test_create() {
-        let m = DistributionPatchManagement::new("DistributionPatchManagement");
-        assert_eq!(m.name, "DistributionPatchManagement");
-        assert_eq!(m.management_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn parse_series_file() {
+        let s = parse_series("# comment\n001-a.patch\n\n002-b.patch\n");
+        assert_eq!(s, vec!["001-a.patch", "002-b.patch"]);
     }
 
     #[test]
-    fn test_add_management() {
-        let mut m = DistributionPatchManagement::new("DistributionPatchManagement");
-        m.add_management(sample_management("a1", "Alpha")).unwrap();
-        assert_eq!(m.management_count(), 1);
-        assert!(m.get_management("a1").is_some());
+    fn scan_quilt_tree() {
+        let d = mk_tree();
+        let patches = scan(&d);
+        assert_eq!(patches.len(), 3);
+        assert_eq!(patches[0].name, "001-foo.patch");
+        assert!(patches[0].applied);
+        assert!(!patches[1].applied);
+        assert_eq!(patches[0].subject.as_deref(), Some("Add foo"));
+        assert_eq!(patches[0].author.as_deref(), Some("Alice"));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = DistributionPatchManagement::new("DistributionPatchManagement");
-        assert!(m.add_management(sample_management("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = DistributionPatchManagement::new("DistributionPatchManagement");
-        m.add_management(sample_management("x", "One")).unwrap();
-        assert!(m.add_management(sample_management("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = DistributionPatchManagement::new("DistributionPatchManagement");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn next_and_violations() {
+        let d = mk_tree();
+        let patches = scan(&d);
+        assert_eq!(next_to_apply(&patches).unwrap().name, "002-bar.patch");
+        // apply 003 but not 002 → violation
+        fs::write(d.join(".pc/003-baz"), "").unwrap();
+        let patches2 = scan(&d);
+        let v = order_violations(&patches2);
+        assert!(v.iter().any(|x| x.contains("003-baz")));
+        let _ = fs::remove_dir_all(&d);
     }
 }

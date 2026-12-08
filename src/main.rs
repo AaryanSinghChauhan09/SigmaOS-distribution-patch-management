@@ -1,164 +1,84 @@
-//! SigmaOS-distribution-patch-management — CLI over the persistent management store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-patches — patch series CLI.
 //!
-//! Commands:
-//!   management add <id> <name> [kind] [detail]
-//!   management list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_DISTRIBUTION_PATCH_MANAGEMENT_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/distribution-patch-management.db`.
+//! Usage:
+//!   sigmaos-patches scan <srcdir>    # list patches + applied state
+//!   sigmaos-patches next <srcdir>    # next patch to apply
+//!   sigmaos-patches check <srcdir>   # order violations
+//!   sigmaos-patches stats <srcdir>
 
-use std::path::PathBuf;
+use distribution_patch_management as lib;
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use distribution_patch_management::{DistributionPatchManagement, Event, Management};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-distribution-patch-management: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-distribution-patch-management [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 management add <id> <name> [kind] [detail]\n\
-         \x20 management list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_DISTRIBUTION_PATCH_MANAGEMENT_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/distribution-patch-management.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME").ok().map(|h| {
-                PathBuf::from(h).join(".local/state/sigmaos/distribution-patch-management.db")
-            })
-        })
-        .unwrap_or_else(|| PathBuf::from("distribution-patch-management.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        eprintln!("usage: sigmaos-patches <scan|next|check|stats> <srcdir>");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match DistributionPatchManagement::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "management" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_management(Management {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.managements() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
+    let root = Path::new(&args[2]);
+    let patches = lib::scan(root);
+    if patches.is_empty() {
+        println!(
+            "no patch dirs (.pc/ or debian/patches/) found under {}",
+            root.display()
+        );
+        return ExitCode::SUCCESS;
+    }
+    match args[1].as_str() {
+        "scan" => {
+            for p in &patches {
+                let state = if p.applied { "applied" } else { "pending" };
+                let subj = p.subject.as_deref().unwrap_or("(no subject)");
+                println!(
+                    "{:<4} {:<24} {} — {}",
+                    state,
+                    p.name,
+                    if p.format == lib::PatchFormat::Quilt {
+                        "quilt"
+                    } else {
+                        "dep3"
                     },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+                    subj
+                );
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
+            let (a, t) = lib::stats(&patches);
+            println!("# {a}/{t} applied");
+            ExitCode::SUCCESS
+        }
+        "next" => match lib::next_to_apply(&patches) {
+            Some(p) => {
+                println!("{}", p.name);
+                ExitCode::SUCCESS
             }
-            _ => usage(),
+            None => {
+                println!("all patches applied");
+                ExitCode::SUCCESS
+            }
         },
+        "check" => {
+            let v = lib::order_violations(&patches);
+            if v.is_empty() {
+                println!("series order OK");
+                ExitCode::SUCCESS
+            } else {
+                for x in &v {
+                    println!("VIOLATION {x}");
+                }
+                ExitCode::FAILURE
+            }
+        }
         "stats" => {
-            println!("managements: {}", store.management_count());
-            println!("events: {}", store.event_count());
+            let (a, t) = lib::stats(&patches);
+            println!("applied: {a}");
+            println!("total:   {t}");
+            println!("pending: {}", t - a);
+            ExitCode::SUCCESS
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        _ => {
+            eprintln!("usage: sigmaos-patches <scan|next|check|stats> <srcdir>");
+            ExitCode::from(2)
         }
     }
-    ExitCode::SUCCESS
 }
