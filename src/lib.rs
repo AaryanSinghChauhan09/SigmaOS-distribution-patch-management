@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-distribution-patch-management — quilt-style patch series.
 //!
 //! Scans a source tree for .pc/ (quilt) or debian/patches (DEP-3)
