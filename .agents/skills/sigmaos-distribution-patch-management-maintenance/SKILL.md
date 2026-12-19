@@ -1,6 +1,6 @@
 ---
 name: sigmaos-distribution-patch-management-maintenance
-description: Maintain SigmaOS-distribution-patch-management (system): Distribution Patch Management
+description: "Maintain SigmaOS-distribution-patch-management (system): Distribution Patch Management"
 ---
 
 # SigmaOS-distribution-patch-management Maintenance & Parity Skill
