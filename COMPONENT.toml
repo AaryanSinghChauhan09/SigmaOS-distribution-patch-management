@@ -7,7 +7,7 @@ description = "Distribution Patch Management"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-distribution-patch-management"]
 depends_on = []
 
 [maturity]
