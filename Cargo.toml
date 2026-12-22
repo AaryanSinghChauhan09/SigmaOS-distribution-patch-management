@@ -3,7 +3,7 @@ name = "SigmaOS-distribution-patch-management"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS distribution-patch-management component - distribution"
+description = "Quilt-style patch series."
 
 [lib]
 name = "distribution_patch_management"
