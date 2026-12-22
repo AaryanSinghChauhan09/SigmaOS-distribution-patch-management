@@ -4,7 +4,7 @@ Distribution Patch Management
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-distribution-patch-management`
 - **Maturity:** Implemented
 - **Language:** rust
 
