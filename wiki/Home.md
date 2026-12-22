@@ -1,10 +1,10 @@
 # SigmaOS-distribution-patch-management
 
-Distribution Patch Management
+Quilt-style patch series.
 
 ## Overview
 
-`SigmaOS-distribution-patch-management` — Distribution Patch Management. It follows the fleet-wide
+`SigmaOS-distribution-patch-management` — Quilt-style patch series.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

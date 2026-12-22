@@ -1,6 +1,6 @@
 # SigmaOS-distribution-patch-management
 
-- **Description:** Distribution Patch Management
+- **Description:** Quilt-style patch series.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~326 non-empty LOC
 - **Tests:** `tests/` present

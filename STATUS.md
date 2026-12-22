@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Distribution Patch Management
+- **Description:** Quilt-style patch series.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-distribution-patch-management` · Version `0.1.0` · Kind `distribution` · Category `Distribution`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

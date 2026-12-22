@@ -3,7 +3,7 @@ name = "SigmaOS-distribution-patch-management"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Distribution Patch Management"
+description = "Quilt-style patch series."
 upstream = []
 
 [contract]

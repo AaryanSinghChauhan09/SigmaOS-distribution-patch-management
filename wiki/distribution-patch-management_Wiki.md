@@ -1,6 +1,6 @@
 # SigmaOS-distribution-patch-management Component Wiki
 
-Distribution Patch Management
+Quilt-style patch series.
 
 ## Component contract
 
