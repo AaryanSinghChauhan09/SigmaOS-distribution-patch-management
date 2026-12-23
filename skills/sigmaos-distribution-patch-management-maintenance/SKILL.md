@@ -20,7 +20,7 @@ Use this skill whenever modifying `SigmaOS-distribution-patch-management` code, 
 | **Language** | rust |
 | **License** | GPL-3.0-or-later |
 | **Tier** | Tier 2 |
-| **Provides** | "component" |
+| **Provides** | "sigmaos-distribution-patch-management" |
 | **Depends on** | None declared |
 
 ## 2. Current Status
